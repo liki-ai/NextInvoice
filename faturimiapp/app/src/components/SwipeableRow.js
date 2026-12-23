@@ -92,9 +92,9 @@ export default function SwipeableRow({
           : undefined
       }
       renderRightActions={() => (
-        <View style={styles.rightWrap}>
+        <View style={[styles.rightWrap, !onDelete && styles.rightSingle]}>
           <Pressable
-            style={[styles.action, styles.edit]}
+            style={[styles.action, styles.edit, !onDelete && styles.lastAction]}
             onPress={() => {
               close();
               onEdit();
@@ -103,16 +103,18 @@ export default function SwipeableRow({
             <Ionicons name="create-outline" size={22} color="#fff" />
             <Text style={styles.actionText}>{labels.edit}</Text>
           </Pressable>
-          <Pressable
-            style={[styles.action, styles.delete]}
-            onPress={() => {
-              close();
-              onDelete();
-            }}
-          >
-            <Ionicons name="trash-outline" size={22} color="#fff" />
-            <Text style={styles.actionText}>{labels.delete}</Text>
-          </Pressable>
+          {onDelete ? (
+            <Pressable
+              style={[styles.action, styles.delete]}
+              onPress={() => {
+                close();
+                onDelete();
+              }}
+            >
+              <Ionicons name="trash-outline" size={22} color="#fff" />
+              <Text style={styles.actionText}>{labels.delete}</Text>
+            </Pressable>
+          ) : null}
         </View>
       )}
     >
@@ -156,6 +158,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     width: 168,
   },
+  rightSingle: { width: 84 },
+  lastAction: { borderTopRightRadius: 12, borderBottomRightRadius: 12 },
   action: {
     flex: 1,
     alignItems: 'center',

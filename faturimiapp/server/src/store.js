@@ -2111,10 +2111,15 @@ function applySyncChange(userId, change, author = {}) {
   throw err;
 }
 
-/** `author`: { createdBy, createdByEmail } of the person whose phone sent the changes. */
-function applySync(userId, { opId, changes }, author = {}) {
+/**
+ * `author`: { createdBy, createdByEmail } of the person whose phone sent the changes.
+ * `check`: throws for a change that person may not make. It runs before any change is saved, and not for
+ * changes already saved once and sent again, whose record is by then there.
+ */
+function applySync(userId, { opId, changes }, author = {}, check = null) {
   const remembered = rememberedOp(userId, opId);
   if (remembered) return remembered.result;
+  if (check) for (const change of changes || []) check(change || {});
   const results = [];
   for (const change of changes || []) {
     results.push(applySyncChange(userId, change, author));
@@ -2124,13 +2129,26 @@ function applySync(userId, { opId, changes }, author = {}) {
   return result;
 }
 
-function snapshotForUser(userId) {
+/** The numbers the company's invoices were issued with, for proposing the next one to someone who sees only some of them. */
+function issuedNumbers(userId) {
+  return listInvoices(userId)
+    .filter((invoice) => invoice.lifecycle !== 'draft' && invoice.number)
+    .map((invoice) => ({ id: invoice.id, number: invoice.number, lifecycle: invoice.lifecycle }));
+}
+
+/**
+ * What the phone holds of the company. With `onlyBy` (an invoicer's account id): only the invoices that
+ * person wrote, no purchases, and the numbers of everyone's invoices.
+ */
+function snapshotForUser(userId, { onlyBy } = {}) {
+  const invoices = listInvoices(userId);
   return {
-    invoices: listInvoices(userId),
-    obligations: listObligations(userId),
+    invoices: onlyBy ? invoices.filter((invoice) => invoice.createdBy === onlyBy) : invoices,
+    obligations: onlyBy ? [] : listObligations(userId),
     clients: listClients(userId),
     items: listItems(userId),
     profile: getProfile(userId),
+    ...(onlyBy ? { numbers: issuedNumbers(userId) } : {}),
     serverTime: nowIso(),
   };
 }
@@ -2200,6 +2218,7 @@ module.exports = {
   getProfile,
   updateProfile,
   listInvoices,
+  issuedNumbers,
   getInvoice,
   addInvoice,
   updateInvoice,

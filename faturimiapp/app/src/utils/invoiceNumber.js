@@ -21,6 +21,28 @@ export function generateInvoiceNumber(existingInvoices, date = new Date()) {
   return `${prefix}-${String(last + 1).padStart(3, '0')}`;
 }
 
+/**
+ * Every invoice number this phone knows of. An invoicer's phone holds only their own invoices, so the
+ * company's other numbers (`numbers`) come separately; the phone's own invoices are the newer word.
+ */
+export function mergeNumbers(numbers, invoices) {
+  const own = new Set((invoices || []).map((inv) => inv.id));
+  return [...(invoices || []), ...(numbers || []).filter((item) => !own.has(item.id))];
+}
+
+/**
+ * The number an invoice is issued with: its own, or the next free one when another issued invoice has it
+ * or it is only a draft's. The server does the same; doing it here keeps the PDF that is shared at once
+ * from carrying a number that is already taken.
+ */
+export function freeInvoiceNumber(proposed, existing, ownId, date) {
+  const others = (existing || []).filter((item) => !ownId || item.id !== ownId);
+  const number = String(proposed || '');
+  const taken = others.some((item) => item.lifecycle !== 'draft' && String(item.number || '') === number);
+  if (number && !number.startsWith('DRAFT-') && !taken) return number;
+  return generateInvoiceNumber(others, date);
+}
+
 export function formatDateForInvoice(date, locale) {
   const d = date instanceof Date ? date : new Date(date);
   const day = d.getDate();

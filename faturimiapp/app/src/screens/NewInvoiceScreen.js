@@ -19,7 +19,7 @@ import { useTranslation } from '../i18n/I18nContext';
 import { colors, radius, spacing, typography } from '../theme';
 import { Button, FormField, Section, SegmentedControl } from '../components/ui';
 import { AddClientSheet, ClientPickerSheet } from '../components/ClientSheets';
-import { generateInvoiceNumber, formatDateForInvoice } from '../utils/invoiceNumber';
+import { freeInvoiceNumber, generateInvoiceNumber, formatDateForInvoice } from '../utils/invoiceNumber';
 import { buildInvoiceHtml, computeTotals } from '../pdf/invoiceTemplate';
 import { formatMoney, toNumber } from '../utils/money';
 import { generateId } from '../utils/id';
@@ -76,6 +76,8 @@ export default function NewInvoiceScreen({ navigation, route }) {
   const invoiceId = route?.params?.invoiceId;
   const {
     invoices,
+    numbering,
+    refreshNumbers,
     clients,
     catalogItems,
     companyProfile,
@@ -98,7 +100,7 @@ export default function NewInvoiceScreen({ navigation, route }) {
   const [extracting, setExtracting] = useState(false);
   const [aiCollapsed, setAiCollapsed] = useState(false);
   const [client, setClient] = useState(() => (existing ? clientFromInvoice(existing) : emptyClient()));
-  const [invoiceNumber, setInvoiceNumber] = useState(() => existing?.number || generateInvoiceNumber(invoices));
+  const [invoiceNumber, setInvoiceNumber] = useState(() => existing?.number || generateInvoiceNumber(numbering));
   const [date, setDate] = useState(() => existing?.date || formatDateForInvoice(new Date()));
   const [dueDate, setDueDate] = useState(() => existing?.dueDate || '');
   const [clientId, setClientId] = useState(() => existing?.clientId || '');
@@ -120,6 +122,20 @@ export default function NewInvoiceScreen({ navigation, route }) {
   const skipLeaveGuard = useRef(false);
   const formRef = useRef({});
   const persistLock = useRef(false);
+  const numberTyped = useRef(false);
+
+  // The number follows what the company has issued meanwhile, also on the web and by others, until the
+  // person types one; a number that is already taken is always replaced.
+  useEffect(() => {
+    if (canAutosaveDraft) void refreshNumbers();
+  }, []);
+
+  useEffect(() => {
+    if (!canAutosaveDraft || skipLeaveGuard.current) return;
+    const ownId = persistedIdRef.current;
+    const others = numbering.filter((item) => item.id !== ownId);
+    setInvoiceNumber((prev) => (existing || numberTyped.current ? freeInvoiceNumber(prev, others) : generateInvoiceNumber(others)));
+  }, [numbering, canAutosaveDraft]);
 
   useEffect(() => {
     const id = route?.params?.clientId;
@@ -179,7 +195,8 @@ export default function NewInvoiceScreen({ navigation, route }) {
   const resetForm = () => {
     setClient(emptyClient());
     setAiText('');
-    setInvoiceNumber(generateInvoiceNumber(invoices));
+    numberTyped.current = false;
+    setInvoiceNumber(generateInvoiceNumber(numbering));
     setDate(formatDateForInvoice(new Date()));
     setDueDate('');
     setClientId('');
@@ -292,13 +309,18 @@ export default function NewInvoiceScreen({ navigation, route }) {
     [addInvoice, updateInvoice, navigation, t],
   );
 
+  // Saving changes what persistDraft is made of, so a draft saved whenever it changes would be saved over
+  // and over with nothing new in it. Only what is typed in the form sets the timer.
+  const persistDraftRef = useRef(persistDraft);
+  persistDraftRef.current = persistDraft;
+
   useEffect(() => {
     if (!canAutosaveDraft || !clientId) return;
     const timer = setTimeout(() => {
-      void persistDraft({ silent: true });
+      void persistDraftRef.current({ silent: true });
     }, 700);
     return () => clearTimeout(timer);
-  }, [canAutosaveDraft, clientId, client, items, discount, taxRate, notes, invoiceNumber, date, dueDate, persistDraft]);
+  }, [canAutosaveDraft, clientId, client, items, discount, taxRate, notes, invoiceNumber, date, dueDate]);
 
   useEffect(() => {
     const unsub = navigation.addListener('beforeRemove', (e) => {
@@ -449,6 +471,7 @@ export default function NewInvoiceScreen({ navigation, route }) {
       const sharing = !asDraft && canAutosaveDraft;
       const payload = {
         ...invoice,
+        number: canAutosaveDraft ? freeInvoiceNumber(invoice.number, numbering, persistedIdRef.current) : invoice.number,
         clientId: savedClientId,
         lifecycle: 'issued',
         sent: sharing ? true : asDraft ? false : existing?.sent !== false,
@@ -663,7 +686,7 @@ export default function NewInvoiceScreen({ navigation, route }) {
         </Section>
 
         <Section title={t('newInvoice.invoiceDetailsSectionTitle')}>
-          <FormField label={t('newInvoice.invoiceNumber')} value={invoiceNumber} onChangeText={setInvoiceNumber} />
+          <FormField label={t('newInvoice.invoiceNumber')} value={invoiceNumber} onChangeText={(value) => { numberTyped.current = true; setInvoiceNumber(value); }} />
           <FormField label={t('newInvoice.date')} value={date} onChangeText={setDate} />
           <FormField label={t('pdf.dueDateLabel')} value={dueDate} placeholder={t('pdf.onReceipt')} onChangeText={setDueDate} />
         </Section>

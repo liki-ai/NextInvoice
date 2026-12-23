@@ -19,7 +19,9 @@ import ClientListScreen from '../screens/ClientListScreen';
 import ClientFormScreen from '../screens/ClientFormScreen';
 import ItemListScreen from '../screens/ItemListScreen';
 import ItemFormScreen from '../screens/ItemFormScreen';
+import { useApp } from '../context/AppContext';
 import { useTranslation } from '../i18n/I18nContext';
+import { isInvoicer } from '../utils/roles';
 import { colors } from '../theme';
 
 const Tab = createBottomTabNavigator();
@@ -166,7 +168,10 @@ function TabIcon({ focused, name, outline }) {
 }
 
 export default function RootNavigator() {
+  const { role } = useApp();
   const { t } = useTranslation();
+  // Purchases and the overview hold the company's figures, which an invoicer does not see.
+  const invoicer = isInvoicer(role);
 
   return (
     <NavigationContainer>
@@ -193,6 +198,7 @@ export default function RootNavigator() {
             ),
           }}
         />
+        {invoicer ? null : (
         <Tab.Screen
           name="Obligations"
           component={ObligationsStackNavigator}
@@ -202,6 +208,8 @@ export default function RootNavigator() {
             tabBarIcon: ({ focused }) => <TabIcon focused={focused} name="wallet" outline="wallet-outline" />,
           }}
         />
+        )}
+        {invoicer ? null : (
         <Tab.Screen
           name="Overview"
           component={OverviewStackNavigator}
@@ -213,6 +221,7 @@ export default function RootNavigator() {
             ),
           }}
         />
+        )}
         <Tab.Screen
           name="Profile"
           component={ProfileStackNavigator}

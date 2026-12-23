@@ -92,7 +92,8 @@ test('an invoicer reaches nothing beyond writing and sending invoices', async ()
   const refused = [
     ['GET', '/api/obligations'],
     ['GET', '/api/team'],
-    ['GET', '/api/sync'],
+    ['GET', '/api/sync/backup'],
+    ['POST', '/api/sync/backup/restore', {}],
     ['PUT', '/api/profile', {}],
     ['POST', '/api/invoices/mark-paid', { ids: [id] }],
     ['POST', '/api/invoices/import', {}],
@@ -126,4 +127,95 @@ test('an invoicer is proposed the next number after everyone\'s invoices', async
   const clash = await call('invoicer', 'POST', '/api/invoices', { ...draft('Sales Client'), number: 'NOV-007', lifecycle: 'issued' });
   assert.equal(clash.status, 201);
   assert.notEqual(clash.body.invoice.number, 'NOV-007');
+});
+
+// ---- the phone, which works through /api/sync --------------------------------------------------
+
+let nextOp = 0;
+const sync = (who, change) => call(who, 'POST', '/api/sync', { opId: `op-${(nextOp += 1)}`, changes: [change] });
+const accountOf = (email) => store.findUserByEmail(email).id;
+
+test('an invoicer\'s phone gets their own invoices, the clients and everyone\'s numbers, and no purchases', async () => {
+  assert.equal((await call('owner', 'POST', '/api/obligations', { vendor: 'Supplier', amount: 10, date: '2026-11-12' })).status, 201);
+  const snap = await call('invoicer', 'GET', '/api/sync');
+  assert.equal(snap.status, 200);
+  assert.ok(snap.body.invoices.length > 0);
+  assert.ok(snap.body.invoices.every((item) => item.createdBy === accountOf('sales@tretek.test')));
+  assert.deepEqual(snap.body.obligations, []);
+  assert.equal(snap.body.role, 'invoicer');
+  assert.ok(snap.body.clients.some((item) => item.fullName === 'Sales Client'));
+  assert.ok(snap.body.numbers.some((item) => item.number === 'NOV-007'));
+
+  const all = await call('member', 'GET', '/api/sync');
+  assert.ok(all.body.invoices.length > snap.body.invoices.length);
+  assert.equal(all.body.obligations.length, 1);
+});
+
+test('an invoicer writes, issues, marks sent, attaches a proof and deletes a draft from the phone', async () => {
+  const made = await sync('invoicer', { collection: 'invoices', op: 'upsert', id: 'phone-a', body: { ...draft('Phone Client'), createdBy: 'someone-else' } });
+  assert.equal(made.status, 200);
+  assert.equal(made.body.snapshot.invoices.find((item) => item.id === 'phone-a').createdBy, accountOf('sales@tretek.test'));
+  // The answer holds no more than the snapshot does.
+  assert.ok(made.body.snapshot.invoices.every((item) => item.createdBy === accountOf('sales@tretek.test')));
+  assert.equal((await sync('invoicer', { collection: 'invoices', op: 'issue', id: 'phone-a', body: {} })).status, 200);
+  assert.equal((await sync('invoicer', { collection: 'invoices', op: 'upsert', id: 'phone-a', body: { sent: true } })).status, 200);
+  assert.equal((await sync('invoicer', { collection: 'invoices', op: 'upsert', id: 'phone-a', body: { proofName: 'a.pdf' } })).status, 200);
+  const saved = (await call('invoicer', 'GET', '/api/invoices/phone-a')).body.invoice;
+  assert.equal(saved.lifecycle, 'issued');
+  assert.equal(saved.sent, true);
+  assert.equal(saved.proofName, 'a.pdf');
+
+  await sync('invoicer', { collection: 'invoices', op: 'upsert', id: 'phone-b', body: draft('Phone Client') });
+  assert.equal((await sync('invoicer', { collection: 'invoices', op: 'delete', id: 'phone-b' })).status, 200);
+  assert.equal((await call('invoicer', 'GET', '/api/invoices/phone-b')).status, 404);
+});
+
+test('a client added on the phone is accepted, also when the same change is sent twice', async () => {
+  const change = { opId: 'client-once', changes: [{ collection: 'clients', op: 'upsert', id: 'phone-client', body: { fullName: 'Phone Client' } }] };
+  assert.equal((await call('invoicer', 'POST', '/api/sync', change)).status, 200);
+  assert.equal((await call('invoicer', 'POST', '/api/sync', change)).status, 200);
+});
+
+test('the phone lets an invoicer do nothing the web does not', async () => {
+  const refused = [
+    { collection: 'invoices', op: 'cancel', id: 'phone-a', body: { reason: 'x' } },
+    { collection: 'invoices', op: 'correct', id: 'phone-a', body: { reason: 'x', items: [] } },
+    { collection: 'invoices', op: 'payment', id: 'phone-a', body: { amount: 1, date: '2026-11-12' } },
+    { collection: 'invoices', op: 'voidPayment', id: 'phone-a', body: { paymentId: 'x', reason: 'x' } },
+    { collection: 'invoices', op: 'upsert', id: 'phone-a', body: { status: 'paid' } },
+    { collection: 'invoices', op: 'upsert', id: 'phone-c', body: { ...draft('Phone Client'), payments: [{ id: 'p', amount: 50, date: '2026-11-12' }] } },
+    { collection: 'clients', op: 'upsert', id: 'phone-client', body: { fullName: 'Renamed' } },
+    { collection: 'clients', op: 'delete', id: 'phone-client' },
+    { collection: 'items', op: 'upsert', id: 'i', body: { description: 'x' } },
+    { collection: 'items', op: 'delete', id: 'i' },
+    { collection: 'obligations', op: 'upsert', id: 'o', body: { vendor: 'x', amount: 1 } },
+    { collection: 'profile', op: 'upsert', id: 'profile', body: { companyName: 'Changed' } },
+  ];
+  for (const change of refused) {
+    const res = await sync('invoicer', change);
+    assert.equal(res.status, 403, `${change.collection} ${change.op}`);
+    assert.equal(res.body.code, 'INVOICER_ONLY');
+  }
+  for (const [op, body] of [['upsert', { notes: 'x' }], ['issue', {}], ['delete', {}]]) {
+    const res = await sync('invoicer', { collection: 'invoices', op, id: ownerInvoice.id, body });
+    assert.equal(res.body.code, 'RECORD_GONE', op);
+  }
+  assert.equal((await call('owner', 'GET', `/api/invoices/${ownerInvoice.id}`)).body.invoice.lifecycle, 'draft');
+  // One refused change saves none of those sent with it.
+  await call('invoicer', 'POST', '/api/sync', {
+    opId: 'mixed',
+    changes: [{ collection: 'clients', op: 'upsert', id: 'mixed-client', body: { fullName: 'Mixed' } }, refused[0]],
+  });
+  assert.equal((await call('owner', 'GET', '/api/clients/mixed-client')).status, 404);
+});
+
+test('company details change from the phone only for the owner and administrators', async () => {
+  const change = (name) => ({ collection: 'profile', op: 'upsert', id: 'profile', body: { companyName: name } });
+  const member = await sync('member', change('By member'));
+  assert.equal(member.status, 403);
+  assert.equal(member.body.code, 'MANAGER_ONLY');
+  assert.equal((await sync('member', { collection: 'invoices', op: 'payment', id: 'phone-a', body: { amount: 5, date: '2026-11-12' } })).status, 200);
+  const owner = await sync('owner', change('Tretek Test'));
+  assert.equal(owner.status, 200);
+  assert.equal(owner.body.snapshot.profile.companyName, 'Tretek Test');
 });

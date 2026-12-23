@@ -10,18 +10,22 @@ import { stripSampleCompanyFields } from '../storage/companySamples';
 import { INDUSTRIES, normalizeIndustry } from '../utils/client';
 import { pickImageFile, proofSource } from '../utils/proof';
 import { DEFAULT_EXPORT_NOTE, usesExportNote } from '../utils/company';
+import { canManageCompany, isInvoicer } from '../utils/roles';
 
 // Kept minimal on the phone: the invoice template, VAT number and SWIFT are set on the web and
 // still printed on the phone's invoices.
 export default function ProfileScreen({ navigation }) {
-  const { companyProfile, updateCompanyProfile, settings, setLanguage, setApiBaseUrl, plan, user, token, accountLinked, logout } = useApp();
+  const { companyProfile, updateCompanyProfile, settings, setLanguage, setApiBaseUrl, plan, user, token, role, accountLinked, logout } = useApp();
+  // Only the owner and administrators change the company's details; the others see them.
+  const manager = canManageCompany(role);
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
 
   const [form, setForm] = useState(() => stripSampleCompanyFields(companyProfile));
   const [apiBaseUrlInput, setApiBaseUrlInput] = useState(settings.apiBaseUrl);
   // A company already set up shows as a short summary; one still to fill in opens as the form.
-  const [expanded, setExpanded] = useState(() => !stripSampleCompanyFields(companyProfile).companyName);
+  const [open, setExpanded] = useState(() => !stripSampleCompanyFields(companyProfile).companyName);
+  const expanded = manager && open;
 
   useEffect(() => {
     setForm(stripSampleCompanyFields(companyProfile));
@@ -75,6 +79,8 @@ export default function ProfileScreen({ navigation }) {
         </View>
       )}
 
+      {/* An invoicer picks and adds clients while writing an invoice, as on the web. */}
+      {isInvoicer(role) ? null : (
       <View style={styles.shortcutRow}>
         <Pressable style={styles.shortcut} onPress={() => navigation.navigate('ClientList')}>
           <Ionicons name="people-outline" size={22} color={colors.primary} />
@@ -85,10 +91,12 @@ export default function ProfileScreen({ navigation }) {
           <Text style={styles.shortcutText}>{t('more.items')}</Text>
         </Pressable>
       </View>
+      )}
 
       <View style={styles.profileCard}>
         <Pressable
           style={styles.logoWrap}
+          disabled={!manager}
           onPress={async () => {
             const picked = await pickImageFile(t);
             if (!picked) return;
@@ -105,7 +113,7 @@ export default function ProfileScreen({ navigation }) {
           {logo ? (
             <Image source={{ uri: proofSource({ proofUri: form.logoUri, proofData: form.logoData }) || logo }} style={styles.logo} resizeMode="contain" />
           ) : (
-            <Ionicons name="camera-outline" size={28} color={colors.primary} />
+            <Ionicons name={manager ? 'camera-outline' : 'business-outline'} size={28} color={colors.primary} />
           )}
         </Pressable>
         <View style={{ flex: 1 }}>
@@ -113,6 +121,7 @@ export default function ProfileScreen({ navigation }) {
           <Text style={styles.industry}>{t(`industry.${normalizeIndustry(form.industry)}`)}</Text>
         </View>
       </View>
+      {manager || summaryLines.length > 0 ? (
       <View style={styles.summary}>
         {summaryLines.map((line) => (
           <View key={line.label} style={styles.summaryLine}>
@@ -120,11 +129,14 @@ export default function ProfileScreen({ navigation }) {
             <Text style={styles.summaryValue} numberOfLines={2}>{line.value}</Text>
           </View>
         ))}
-        <Pressable style={styles.expand} onPress={() => setExpanded((open) => !open)} hitSlop={8}>
-          <Text style={styles.expandText}>{expanded ? t('profile.showLess') : t('profile.showAll')}</Text>
-          <Ionicons name={expanded ? 'chevron-up' : 'chevron-down'} size={16} color={colors.primary} />
-        </Pressable>
+        {manager ? (
+          <Pressable style={styles.expand} onPress={() => setExpanded((value) => !value)} hitSlop={8}>
+            <Text style={styles.expandText}>{expanded ? t('profile.showLess') : t('profile.showAll')}</Text>
+            <Ionicons name={expanded ? 'chevron-up' : 'chevron-down'} size={16} color={colors.primary} />
+          </Pressable>
+        ) : null}
       </View>
+      ) : null}
 
       {expanded ? (
       <>
@@ -199,6 +211,7 @@ export default function ProfileScreen({ navigation }) {
         </View>
       </Section>
 
+      {manager ? (
       <Section title={t('billing.title')} style={{ marginTop: spacing.md }}>
         <Text style={typography.body}>
           {t('billing.current')}: {plan?.plan === 'premium' ? t('billing.premiumName') : t('billing.freeName')}
@@ -209,6 +222,7 @@ export default function ProfileScreen({ navigation }) {
           style={{ marginTop: spacing.sm }}
         />
       </Section>
+      ) : null}
 
       {token && user ? (
         <Section title={t('docs.logout')} style={{ marginTop: spacing.lg }}>

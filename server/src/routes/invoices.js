@@ -2,6 +2,7 @@ const express = require('express');
 const { authRequired } = require('../auth');
 const {
   listInvoices,
+  issuedNumbers,
   getInvoice,
   addInvoice,
   updateInvoice,
@@ -88,10 +89,7 @@ router.get('/', (req, res) => {
  * invoices, is proposed the next number after everyone's and not one already taken.
  */
 router.get('/numbers', (req, res) => {
-  const numbers = listInvoices(req.user.id)
-    .filter((invoice) => invoice.lifecycle !== 'draft' && invoice.number)
-    .map((invoice) => ({ id: invoice.id, number: invoice.number, lifecycle: invoice.lifecycle }));
-  res.json({ numbers });
+  res.json({ numbers: issuedNumbers(req.user.id) });
 });
 
 router.post('/', (req, res) => {

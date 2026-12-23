@@ -55,6 +55,8 @@ const INVOICER_ALLOWED = [
   ['POST', /^\/api\/clients$/],
   ['GET', /^\/api\/items(\/[^/]+)?$/],
   ['POST', /^\/api\/extract-client$/],
+  // The phone works through this one address; what an invoicer gets and may change there is in routes/sync.js.
+  ['GET POST', /^\/api\/sync$/],
 ];
 
 /** Lets an invoicer through to what they may do, and to an invoice only if they wrote it. */

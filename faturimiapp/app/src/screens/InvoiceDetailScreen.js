@@ -15,10 +15,11 @@ import { daysOverdue, isInvoiceSent, paymentStatus, pdfClient, pdfCompany, remai
 import { fullPaymentPayload } from '../utils/invoiceBalance';
 import ProofBlock from '../components/ProofBlock';
 import SentButton from '../components/SentButton';
+import { isInvoicer } from '../utils/roles';
 
 export default function InvoiceDetailScreen({ route, navigation }) {
   const { invoiceId } = route.params;
-  const { invoices, companyProfile, deleteInvoice, issueInvoice, cancelInvoice, addInvoicePayment, updateInvoice } = useApp();
+  const { invoices, companyProfile, deleteInvoice, issueInvoice, cancelInvoice, addInvoicePayment, updateInvoice, numberToIssue, role } = useApp();
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const [sharing, setSharing] = useState(false);
@@ -33,6 +34,9 @@ export default function InvoiceDetailScreen({ route, navigation }) {
   const currency = invoice?.currency || company?.currency || 'EUR';
   const late = invoice ? daysOverdue(invoice) : 0;
   const due = invoice ? remainingOf(invoice) : 0;
+  // An invoicer edits their drafts; correcting, cancelling and payments are for the others, as on the web.
+  const invoicer = isInvoicer(role);
+  const canEdit = !invoicer || status === 'draft';
 
   const previewHtml = useMemo(() => {
     if (!previewVisible || !invoice) return '';
@@ -46,7 +50,7 @@ export default function InvoiceDetailScreen({ route, navigation }) {
 
   useLayoutEffect(() => {
     navigation.setOptions({
-      headerRight: () => (
+      headerRight: () => (canEdit ? (
         <Pressable
           onPress={() => navigation.navigate('EditInvoice', { invoiceId })}
           hitSlop={12}
@@ -56,9 +60,9 @@ export default function InvoiceDetailScreen({ route, navigation }) {
         >
           <Ionicons name="create-outline" size={22} color={colors.primary} />
         </Pressable>
-      ),
+      ) : null),
     });
-  }, [navigation, invoiceId, t]);
+  }, [navigation, invoiceId, t, canEdit]);
 
   if (!invoice) {
     return (
@@ -71,11 +75,12 @@ export default function InvoiceDetailScreen({ route, navigation }) {
   const handleShare = async () => {
     setSharing(true);
     try {
-      if (invoice.lifecycle === 'draft') await issueInvoice(invoice.id);
+      const issuing = invoice.lifecycle === 'draft';
+      if (issuing) await issueInvoice(invoice.id);
       await shareInvoicePdf({
         company,
         client,
-        invoice,
+        invoice: issuing ? { ...invoice, number: numberToIssue(invoice) } : invoice,
         pdfLabels: t('pdf'),
       });
       if (invoice?.id) await updateInvoice(invoice.id, { sent: true, sentAt: new Date().toISOString() });
@@ -204,7 +209,7 @@ export default function InvoiceDetailScreen({ route, navigation }) {
           </View>
         </Section>
 
-        {late > 0 ? (
+        {late > 0 && !invoicer ? (
           <Section title={t('docs.reminder')}>
             <Text style={typography.body}>{reminder}</Text>
             <Button
@@ -217,10 +222,12 @@ export default function InvoiceDetailScreen({ route, navigation }) {
         ) : null}
 
         <View style={styles.actions}>
-          <Pressable style={styles.previewButton} onPress={handleEdit}>
-            <Ionicons name="create-outline" size={18} color={colors.primary} />
-            <Text style={styles.previewButtonText}>{t('invoiceDetail.editInvoice')}</Text>
-          </Pressable>
+          {canEdit ? (
+            <Pressable style={styles.previewButton} onPress={handleEdit}>
+              <Ionicons name="create-outline" size={18} color={colors.primary} />
+              <Text style={styles.previewButtonText}>{t('invoiceDetail.editInvoice')}</Text>
+            </Pressable>
+          ) : null}
           <Pressable style={styles.previewButton} onPress={() => setPreviewVisible(true)}>
             <Ionicons name="eye-outline" size={18} color={colors.primary} />
             <Text style={styles.previewButtonText}>{t('newInvoice.preview')}</Text>
@@ -235,7 +242,7 @@ export default function InvoiceDetailScreen({ route, navigation }) {
         {status === 'draft' ? (
           <Button title={t('docs.issue')} onPress={() => issueInvoice(invoice.id)} style={{ marginTop: spacing.sm }} />
         ) : null}
-        {status !== 'draft' && status !== 'cancelled' && due > 0 ? (
+        {!invoicer && status !== 'draft' && status !== 'cancelled' && due > 0 ? (
           <Button
             title={t('invoiceDetail.statusPaid')}
             onPress={() => {
@@ -254,7 +261,7 @@ export default function InvoiceDetailScreen({ route, navigation }) {
             />
           </Section>
         ) : null}
-        {status !== 'draft' && status !== 'cancelled' ? (
+        {!invoicer && status !== 'draft' && status !== 'cancelled' ? (
           <Button title={t('docs.cancelInvoice')} variant="secondary" onPress={handleCancel} style={{ marginTop: spacing.sm }} />
         ) : null}
         {status === 'draft' ? (

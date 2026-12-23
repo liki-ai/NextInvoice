@@ -13,6 +13,8 @@ const KEYS = {
   SYNC_QUEUE: '@nextinvoice/syncQueue',
   SYNC_STATE: '@nextinvoice/syncState',
   MIGRATED_USER_ID: '@nextinvoice/migratedUserId',
+  ROLE: '@nextinvoice/role',
+  NUMBERS: '@nextinvoice/numbers',
 };
 
 async function getJson(key, fallback) {

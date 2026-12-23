@@ -9,6 +9,9 @@ import { apiRequest } from '../api/client';
 import { computeTotals } from '../pdf/invoiceTemplates';
 import { translations } from '../i18n/translations';
 import { shouldUploadProfile, signInPlan, profileIsCustom } from '../utils/accountSwitch';
+import { freeInvoiceNumber, mergeNumbers } from '../utils/invoiceNumber';
+import { parseLooseDate } from '../utils/document';
+import { versionAfter, withVersion } from '../utils/syncQueue';
 
 const AppContext = createContext(null);
 
@@ -39,10 +42,17 @@ export function AppProvider({ children }) {
   const [plan, setPlan] = useState(DEFAULT_PLAN);
   const [token, setToken] = useState(null);
   const [user, setUser] = useState(null);
+  // The person's role in the company; kept while a session has expired, as the data is.
+  const [role, setRole] = useState(null);
+  // Numbers of the company's invoices this phone does not hold (see mergeNumbers).
+  const [numbers, setNumbers] = useState([]);
   const [syncQueue, setSyncQueue] = useState([]);
   const [syncState, setSyncState] = useState({ status: 'pending', lastSyncedAt: null, error: null });
   const [migratedUserId, setMigratedUserId] = useState(null);
   const flushing = useRef(false);
+  // The queue as it is right now. Several changes are often made in one go (saved, issued, marked sent),
+  // before the state above has caught up, and each has to be added to the ones before it.
+  const queueRef = useRef([]);
   // The phone's data belongs to an account even while its session has expired, so changes made
   // then are queued and reach the web once the owner signs in again.
   const linked = Boolean(token || migratedUserId);
@@ -62,6 +72,8 @@ export function AppProvider({ children }) {
         storedQueue,
         storedSync,
         storedMigrated,
+        storedRole,
+        storedNumbers,
       ] = await Promise.all([
         getJson(KEYS.COMPANY_PROFILE, DEFAULT_COMPANY_PROFILE),
         getJson(KEYS.SETTINGS, DEFAULT_SETTINGS),
@@ -75,6 +87,8 @@ export function AppProvider({ children }) {
         getJson(KEYS.SYNC_QUEUE, []),
         getJson(KEYS.SYNC_STATE, { status: 'pending', lastSyncedAt: null, error: null }),
         getJson(KEYS.MIGRATED_USER_ID, null),
+        getJson(KEYS.ROLE, null),
+        getJson(KEYS.NUMBERS, []),
       ]);
       setCompanyProfile({ ...DEFAULT_COMPANY_PROFILE, ...profile });
       setSettings({ ...DEFAULT_SETTINGS, ...storedSettings, apiBaseUrl: currentApiBaseUrl(storedSettings?.apiBaseUrl) });
@@ -85,9 +99,12 @@ export function AppProvider({ children }) {
       setPlan(normalizePlan(storedPlan));
       setToken(storedToken);
       setUser(storedUser);
-      setSyncQueue(Array.isArray(storedQueue) ? storedQueue : []);
+      queueRef.current = Array.isArray(storedQueue) ? storedQueue : [];
+      setSyncQueue(queueRef.current);
       setSyncState(storedSync || { status: 'pending', lastSyncedAt: null, error: null });
       setMigratedUserId(storedMigrated);
+      setRole(storedRole);
+      setNumbers(Array.isArray(storedNumbers) ? storedNumbers : []);
       setLoading(false);
     })();
   }, []);
@@ -97,20 +114,35 @@ export function AppProvider({ children }) {
     await setJson(KEYS.SYNC_STATE, next);
   }, []);
 
-  const enqueue = useCallback(async (change) => {
-    const item = { opId: generateId(), ...change };
-    const next = [...syncQueue, item];
+  const saveQueue = useCallback(async (next) => {
+    queueRef.current = next;
     setSyncQueue(next);
     await setJson(KEYS.SYNC_QUEUE, next);
+  }, []);
+
+  const enqueue = useCallback(async (change) => {
+    const item = { opId: generateId(), ...change };
+    await saveQueue([...queueRef.current, item]);
     await persistSync({ ...syncState, status: 'pending', error: null });
     return item;
-  }, [syncQueue, syncState, persistSync]);
+  }, [saveQueue, syncState, persistSync]);
+
+  const saveNumbers = useCallback(async (next) => {
+    setNumbers(next);
+    await setJson(KEYS.NUMBERS, next);
+  }, []);
 
   const applySnapshot = useCallback(async (snap) => {
     if (!snap) return;
+    if (snap.role) {
+      setRole(snap.role);
+      await setJson(KEYS.ROLE, snap.role);
+    }
     if (Array.isArray(snap.invoices)) {
       setInvoices(snap.invoices);
       await setJson(KEYS.INVOICES, snap.invoices);
+      // Sent only to someone who does not get all of the company's invoices.
+      await saveNumbers(Array.isArray(snap.numbers) ? snap.numbers : []);
     }
     if (Array.isArray(snap.obligations)) {
       setObligations(snap.obligations);
@@ -136,22 +168,55 @@ export function AppProvider({ children }) {
         });
       }
     }
-  }, []);
+  }, [saveNumbers]);
+
+  // Numbers taken since the last sync, asked for when an invoice is about to be written. Offline, the
+  // phone goes by what it has and the server settles the number later.
+  const refreshNumbers = useCallback(async () => {
+    if (!token) return;
+    try {
+      const res = await apiRequest(settings.apiBaseUrl, token, '/api/invoices/numbers');
+      if (Array.isArray(res?.numbers)) await saveNumbers(res.numbers);
+    } catch {
+      // The next sync brings them.
+    }
+  }, [token, settings.apiBaseUrl, saveNumbers]);
+
+  const numbering = useMemo(() => mergeNumbers(numbers, invoices), [numbers, invoices]);
+
+  /** The number this invoice goes out with once issued. */
+  const numberToIssue = useCallback(
+    (invoice) => freeInvoiceNumber(invoice.number, numbering, invoice.id, parseLooseDate(invoice.date) || new Date()),
+    [numbering],
+  );
 
   const flushQueue = useCallback(async () => {
     if (!token || flushing.current) return;
     flushing.current = true;
+    let done = false;
     try {
-      let queue = [...syncQueue];
       const refused = [];
-      while (queue.length) {
-        const item = queue[0];
+      const versions = {};
+      let snap = null;
+      // Changes made while others are on their way join the queue and go up in the same run. The server's
+      // copy replaces the phone's only once nothing is waiting, or it would undo what was just typed.
+      while (queueRef.current.length || !snap) {
+        const item = queueRef.current[0];
+        if (!item) {
+          snap = await apiRequest(settings.apiBaseUrl, token, '/api/sync');
+          if (queueRef.current.length) snap = null;
+          else await applySnapshot(snap);
+          continue;
+        }
+        snap = null;
         let res = null;
         try {
           res = await apiRequest(settings.apiBaseUrl, token, '/api/sync', {
             method: 'POST',
-            body: { opId: item.opId, changes: [item] },
+            body: { opId: item.opId, changes: [withVersion(item, versions)] },
           });
+          const version = versionAfter(item, res);
+          if (version) versions[item.id] = version;
         } catch (err) {
           // A change the server turns down (an issued invoice deleted, say) would be turned down on
           // every retry and hold back everything queued after it. It is dropped, the server's
@@ -159,14 +224,10 @@ export function AppProvider({ children }) {
           if (!isRefusal(err)) throw err;
           refused.push(err);
         }
-        queue = queue.slice(1);
-        setSyncQueue(queue);
-        await setJson(KEYS.SYNC_QUEUE, queue);
-        if (res?.snapshot) await applySnapshot(res.snapshot);
+        await saveQueue(queueRef.current.filter((waiting) => waiting.opId !== item.opId));
       }
-      const snap = await apiRequest(settings.apiBaseUrl, token, '/api/sync');
-      await applySnapshot(snap);
       await persistSync({ status: 'synced', lastSyncedAt: new Date().toISOString(), error: null });
+      done = true;
       if (refused.length) {
         const copy = (translations[settings.language] || translations.sq).sync;
         const reasons = [...new Set(refused.map((err) => copy[err.code] || err.message))];
@@ -183,7 +244,9 @@ export function AppProvider({ children }) {
     } finally {
       flushing.current = false;
     }
-  }, [token, syncQueue, settings.apiBaseUrl, settings.language, applySnapshot, persistSync, syncState.lastSyncedAt]);
+    // Something was changed in the last moment of the run, when it no longer looked at the queue.
+    if (done && queueRef.current.length) await flushQueue();
+  }, [token, settings.apiBaseUrl, settings.language, applySnapshot, saveQueue, persistSync, syncState.lastSyncedAt]);
 
   useEffect(() => {
     if (!loading && token) void flushQueue();
@@ -244,7 +307,7 @@ export function AppProvider({ children }) {
       hasLocalData,
       isNewAccount,
     });
-    if (plan === 'keep') return syncQueue.length;
+    if (plan === 'keep') return queueRef.current.length;
     if (plan === 'ask') plan = await askAboutLocalData();
 
     let waiting = [];
@@ -252,15 +315,14 @@ export function AppProvider({ children }) {
       waiting = await uploadLocalData(nextToken, shouldUploadProfile(companyProfile, serverState?.profile));
     }
     // Changes queued for the previous account are either uploaded above or deliberately dropped.
-    setSyncQueue(waiting);
-    await setJson(KEYS.SYNC_QUEUE, waiting);
+    await saveQueue(waiting);
     if (waiting.length === 0) {
       await applySnapshot(plan === 'upload' ? await apiRequest(settings.apiBaseUrl, nextToken, '/api/sync') : serverState);
     }
     await setJson(KEYS.MIGRATED_USER_ID, nextUser.id);
     setMigratedUserId(nextUser.id);
     return waiting.length;
-  }, [migratedUserId, companyProfile, clients, catalogItems, invoices, obligations, syncQueue, syncState.status, settings.apiBaseUrl, applySnapshot, askAboutLocalData, uploadLocalData]);
+  }, [migratedUserId, companyProfile, clients, catalogItems, invoices, obligations, settings.apiBaseUrl, applySnapshot, saveQueue, askAboutLocalData, uploadLocalData]);
 
   const startSession = useCallback(async (res, { isNewAccount = false } = {}) => {
     // The data is settled before the session becomes visible, so the background sync cannot
@@ -323,6 +385,9 @@ export function AppProvider({ children }) {
     setToken(null);
     setUser(null);
     setMigratedUserId(null);
+    setRole(null);
+    setNumbers([]);
+    queueRef.current = [];
     setSyncQueue([]);
     setSyncState(emptySync);
     setInvoices([]);
@@ -334,6 +399,8 @@ export function AppProvider({ children }) {
       setJson(KEYS.AUTH_TOKEN, null),
       setJson(KEYS.AUTH_USER, null),
       setJson(KEYS.MIGRATED_USER_ID, null),
+      setJson(KEYS.ROLE, null),
+      setJson(KEYS.NUMBERS, []),
       setJson(KEYS.SYNC_QUEUE, []),
       setJson(KEYS.SYNC_STATE, emptySync),
       setJson(KEYS.INVOICES, []),
@@ -350,14 +417,11 @@ export function AppProvider({ children }) {
   }, [flushQueue, settings.language, plan?.platform]);
 
   const updateCompanyProfile = useCallback(async (partial) => {
-    let next = null;
-    setCompanyProfile((prev) => {
-      next = { ...prev, ...partial };
-      setJson(KEYS.COMPANY_PROFILE, next);
-      return next;
-    });
+    const next = { ...companyProfile, ...partial };
+    setCompanyProfile(next);
+    await setJson(KEYS.COMPANY_PROFILE, next);
     if (linked) await enqueue({ collection: 'profile', op: 'upsert', id: 'profile', body: next });
-  }, [linked, enqueue]);
+  }, [companyProfile, linked, enqueue]);
 
   const updateSettings = useCallback(async (partial) => {
     setSettings((prev) => {
@@ -441,15 +505,18 @@ export function AppProvider({ children }) {
   );
 
   const updateInvoice = useCallback(async (id, partial) => {
-    let saved = null;
+    // Never older than the version it is made on, also on a phone whose clock is behind.
+    const held = invoices.find((inv) => inv.id === id)?.updatedAt || '';
+    const now = new Date().toISOString();
+    const updatedAt = held > now ? held : now;
     setInvoices((prev) => {
-      const next = prev.map((inv) => (inv.id === id ? { ...inv, ...partial, updatedAt: new Date().toISOString() } : inv));
-      saved = next.find((item) => item.id === id);
+      const next = prev.map((inv) => (inv.id === id ? { ...inv, ...partial, updatedAt } : inv));
       setJson(KEYS.INVOICES, next);
       return next;
     });
-    if (linked && saved) await enqueue({ collection: 'invoices', op: 'upsert', id, body: partial, baseUpdatedAt: saved.updatedAt });
-  }, [linked, enqueue]);
+    // Queued whatever the state above has got to: React may run its updater only later.
+    if (linked) await enqueue({ collection: 'invoices', op: 'upsert', id, body: partial, baseUpdatedAt: updatedAt });
+  }, [invoices, linked, enqueue]);
 
   const deleteInvoice = useCallback(async (id) => {
     setInvoices((prev) => {
@@ -469,14 +536,14 @@ export function AppProvider({ children }) {
     setInvoices((prev) => {
       const next = prev.map((inv) =>
         inv.id === id && inv.lifecycle !== 'issued'
-          ? { ...inv, lifecycle: 'issued', issuedAt: inv.issuedAt || new Date().toISOString() }
+          ? { ...inv, number: numberToIssue(inv), lifecycle: 'issued', issuedAt: inv.issuedAt || new Date().toISOString() }
           : inv,
       );
       setJson(KEYS.INVOICES, next);
       return next;
     });
     if (linked) await enqueue({ collection: 'invoices', op: 'issue', id, body: {} });
-  }, [linked, enqueue]);
+  }, [linked, enqueue, numberToIssue]);
 
   const correctInvoice = useCallback(async (id, body) => {
     setInvoices((prev) => {
@@ -690,6 +757,9 @@ export function AppProvider({ children }) {
       setLanguage,
       setApiBaseUrl,
       invoices,
+      numbering,
+      numberToIssue,
+      refreshNumbers,
       addInvoice,
       updateInvoice,
       deleteInvoice,
@@ -719,6 +789,7 @@ export function AppProvider({ children }) {
       clearPlan,
       token,
       user,
+      role,
       accountLinked: Boolean(migratedUserId),
       login,
       signup,
@@ -735,6 +806,9 @@ export function AppProvider({ children }) {
       setLanguage,
       setApiBaseUrl,
       invoices,
+      numbering,
+      numberToIssue,
+      refreshNumbers,
       addInvoice,
       updateInvoice,
       deleteInvoice,
@@ -764,6 +838,7 @@ export function AppProvider({ children }) {
       clearPlan,
       token,
       user,
+      role,
       migratedUserId,
       login,
       signup,

@@ -14,6 +14,7 @@ import PaymentModal from '../components/PaymentModal';
 import SentButton from '../components/SentButton';
 import { daysOverdue, documentTotals, isInvoiceSent, isOverdue, parseLooseDate, paymentStatus, pdfClient, pdfCompany, remainingOf, togglePaid, visiblePaymentStatus } from '../utils/document';
 import { fullPaymentPayload } from '../utils/invoiceBalance';
+import { isInvoicer } from '../utils/roles';
 import { clientInvoiceSummary, invoiceClientGroups, isOwed, matchClientGroups } from '../utils/clientInvoices';
 
 // Newest first by invoice date, not in the server's order: the server puts the last saved invoice on top,
@@ -30,6 +31,7 @@ function sortNewestFirst(invoices) {
   );
 }
 
+// Without onToggle the chip only tells the status: the person does not record payments.
 function PaidChip({ status, late, paidAmount, remaining, t, loading, onToggle }) {
   const { lock } = useLockRowPress();
   const visible = status === 'draft' ? 'unpaid' : status;
@@ -51,13 +53,13 @@ function PaidChip({ status, late, paidAmount, remaining, t, loading, onToggle })
     <View style={{ alignItems: 'flex-end' }}>
       <Pressable
         onPress={() => {
-          if (loading || isCancelled) return;
+          if (loading || isCancelled || !onToggle) return;
           lock();
           onToggle();
         }}
-        disabled={loading || isCancelled}
+        disabled={loading || isCancelled || !onToggle}
         hitSlop={8}
-        accessibilityHint={isPaid ? t('invoiceDetail.statusUnpaid') : t('invoiceList.tapToMarkPaid')}
+        accessibilityHint={!onToggle ? undefined : isPaid ? t('invoiceDetail.statusUnpaid') : t('invoiceList.tapToMarkPaid')}
         style={[
           styles.statusChip,
           isPaid
@@ -183,8 +185,9 @@ function listPdfLabels(t, title) {
 }
 
 export default function InvoiceListScreen({ navigation, route }) {
-  const { invoices, clients, companyProfile, usage, deleteInvoice, addInvoicePayment, voidInvoicePayment, updateInvoice, issueInvoice, token, flushQueue } = useApp();
+  const { invoices, clients, companyProfile, usage, deleteInvoice, addInvoicePayment, voidInvoicePayment, updateInvoice, issueInvoice, numberToIssue, token, role, flushQueue } = useApp();
   const { t } = useTranslation();
+  const invoicer = isInvoicer(role);
   const listRef = useRef(null);
   const [statusFilter, setStatusFilter] = useState('all');
   const [previewVisible, setPreviewVisible] = useState(false);
@@ -279,11 +282,12 @@ export default function InvoiceListScreen({ navigation, route }) {
     if (visiblePaymentStatus(item) === 'cancelled') return;
     setSendingId(item.id);
     try {
-      if (item.lifecycle === 'draft') await issueInvoice(item.id);
+      const issuing = item.lifecycle === 'draft';
+      if (issuing) await issueInvoice(item.id);
       await shareInvoicePdf({
         company: pdfCompany(item, localizeCompanyProfile(companyProfile, t)),
         client: pdfClient(item),
-        invoice: item,
+        invoice: issuing ? { ...item, number: numberToIssue(item) } : item,
         pdfLabels: t('pdf'),
       });
       await updateInvoice(item.id, { sent: true, sentAt: new Date().toISOString() });
@@ -314,6 +318,12 @@ export default function InvoiceListScreen({ navigation, route }) {
     }
   };
 
+  // The subscription is the administrators' to buy, so an invoicer is only told.
+  const openLimit = () => {
+    if (invoicer) Alert.alert(t('billing.limitTitle'), t('newInvoice.limitReached'));
+    else navigation.navigate('Subscribe');
+  };
+
   return (
     <View style={styles.container}>
       <View style={styles.header}>
@@ -326,12 +336,12 @@ export default function InvoiceListScreen({ navigation, route }) {
       </View>
 
       {limitReached ? (
-        <Pressable style={styles.limitBanner} onPress={() => navigation.navigate('Subscribe')}>
+        <Pressable style={styles.limitBanner} onPress={openLimit} disabled={invoicer}>
           <View style={styles.limitCopy}>
             <Text style={styles.limitTitle}>{t('billing.limitTitle')}</Text>
             <Text style={styles.limitText}>{t('newInvoice.limitReached')}</Text>
           </View>
-          <Text style={styles.limitCta}>{t('billing.upgrade')}</Text>
+          {invoicer ? null : <Text style={styles.limitCta}>{t('billing.upgrade')}</Text>}
         </Pressable>
       ) : null}
 
@@ -516,7 +526,9 @@ export default function InvoiceListScreen({ navigation, route }) {
           const totals = documentTotals(item);
           const due = remainingOf(item) || (status === 'draft' ? Number(item.total) || 0 : 0);
           const sent = isInvoiceSent(item);
-          const canPay = due > 0 && visible !== 'cancelled';
+          const canPay = !invoicer && due > 0 && visible !== 'cancelled';
+          // Issued invoices are cancelled, not deleted; an invoicer does neither, so only drafts offer it.
+          const canDelete = !invoicer || status === 'draft';
           const markPaidOrUnpaid = async () => {
             if (payingId || sendingId) return;
             setPayingId(item.id);
@@ -552,7 +564,7 @@ export default function InvoiceListScreen({ navigation, route }) {
                 navigation.navigate(status === 'draft' ? 'EditInvoice' : 'InvoiceDetail', { invoiceId: item.id })
               }
               onEdit={() => navigation.navigate(status === 'draft' ? 'EditInvoice' : 'InvoiceDetail', { invoiceId: item.id })}
-              onDelete={() => {
+              onDelete={!canDelete ? undefined : () => {
                 if (status !== 'draft') {
                   Alert.alert(t('common.delete'), item.lifecycle === 'cancelled' ? t('sync.deleteCancelled') : t('sync.deleteIssued'));
                   return;
@@ -576,7 +588,7 @@ export default function InvoiceListScreen({ navigation, route }) {
                     }
                   : undefined
               }
-              onTogglePaid={paid ? markPaidOrUnpaid : undefined}
+              onTogglePaid={paid && !invoicer ? markPaidOrUnpaid : undefined}
             >
               <HighlightPulse active={pulseId === item.id}>
               <View style={styles.card}>
@@ -601,10 +613,14 @@ export default function InvoiceListScreen({ navigation, route }) {
                     paidAmount={totals.amountPaid}
                     remaining={due}
                     t={t}
-                    onToggle={() => {
-                      if (visible === 'cancelled') return;
-                      void markPaidOrUnpaid();
-                    }}
+                    onToggle={
+                      invoicer
+                        ? undefined
+                        : () => {
+                            if (visible === 'cancelled') return;
+                            void markPaidOrUnpaid();
+                          }
+                    }
                   />
               </View>
               </View>
@@ -617,7 +633,7 @@ export default function InvoiceListScreen({ navigation, route }) {
         style={styles.fab}
         onPress={() => {
           if (limitReached) {
-            navigation.navigate('Subscribe');
+            openLimit();
             return;
           }
           navigation.navigate('NewInvoice');
