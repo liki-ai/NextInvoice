@@ -1,0 +1,5 @@
+Work as a team: everyone in your company can now sign in on the phone with their own account and gets the same access they have on the web.
+
+Safer sync: changes made one after another, or without internet, now all reach your account.
+
+Invoice numbers take into account what your colleagues have issued, plus smaller fixes and improvements.
