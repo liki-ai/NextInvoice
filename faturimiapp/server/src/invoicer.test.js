@@ -170,6 +170,23 @@ test('an invoicer writes, issues, marks sent, attaches a proof and deletes a dra
   assert.equal((await call('invoicer', 'GET', '/api/invoices/phone-b')).status, 404);
 });
 
+test('an invoice written and corrected on the phone keeps whether its prices were typed with VAT', async () => {
+  const items = (unitPrice) => [{ id: 'l', description: 'Service', quantity: '1', unitPrice }];
+  const made = { ...draft('Vat Client'), items: items(41.52542373), taxRate: 18, pricesIncludeTax: true, lifecycle: 'issued' };
+  assert.equal((await sync('owner', { collection: 'invoices', op: 'upsert', id: 'phone-vat', body: made })).status, 200);
+  const read = async () => (await call('owner', 'GET', '/api/invoices/phone-vat')).body.invoice;
+  let saved = await read();
+  assert.deepEqual([saved.subtotal, saved.taxAmount, saved.total, saved.pricesIncludeTax], [41.53, 7.47, 49, true]);
+
+  const correct = (body) => sync('owner', { collection: 'invoices', op: 'correct', id: 'phone-vat', body: { reason: 'x', ...body } });
+  assert.equal((await correct({ items: items(100), pricesIncludeTax: false })).status, 200);
+  saved = await read();
+  assert.deepEqual([saved.total, saved.pricesIncludeTax], [118, false]);
+  // The web's correction does not say how the prices were typed: it stays as it was.
+  assert.equal((await correct({ items: items(50) })).status, 200);
+  assert.equal((await read()).pricesIncludeTax, false);
+});
+
 test('a client added on the phone is accepted, also when the same change is sent twice', async () => {
   const change = { opId: 'client-once', changes: [{ collection: 'clients', op: 'upsert', id: 'phone-client', body: { fullName: 'Phone Client' } }] };
   assert.equal((await call('invoicer', 'POST', '/api/sync', change)).status, 200);

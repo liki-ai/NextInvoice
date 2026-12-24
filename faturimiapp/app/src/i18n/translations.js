@@ -178,6 +178,9 @@ export const translations = {
     },
     newInvoice: {
       taxRate: 'TVSH (%)',
+      taxNone: 'Pa TVSH',
+      pricesIncludeTax: 'Çmimet përfshijnë TVSH-në',
+      withTax: 'me TVSH',
       tax: 'TVSH',
       title: 'Fatura e Re',
       modeManual: 'Manualisht',
@@ -698,6 +701,9 @@ export const translations = {
     },
     newInvoice: {
       taxRate: 'VAT (%)',
+      taxNone: 'No VAT',
+      pricesIncludeTax: 'Prices include VAT',
+      withTax: 'incl. VAT',
       tax: 'VAT',
       title: 'New Invoice',
       modeManual: 'Manual',
@@ -1218,6 +1224,9 @@ export const translations = {
     },
     newInvoice: {
       taxRate: 'IVA (%)',
+      taxNone: 'Senza IVA',
+      pricesIncludeTax: 'I prezzi includono l’IVA',
+      withTax: 'IVA inclusa',
       tax: 'IVA',
       title: 'Nuova fattura',
       modeManual: 'Manuale',

@@ -1015,7 +1015,7 @@ function lineSignature(items) {
  * Changes an issued invoice and keeps what it said before. Changing the amounts needs a reason;
  * changing only the invoice date, the due date or the notes does not.
  */
-function correctInvoice(userId, invoiceId, { items, discount, taxRate, notes, date, dueDate, reason }) {
+function correctInvoice(userId, invoiceId, { items, discount, taxRate, pricesIncludeTax, notes, date, dueDate, reason }) {
   const why = String(reason || '').trim();
   migrateUserData(userId);
   const db = readDb();
@@ -1059,6 +1059,8 @@ function correctInvoice(userId, invoiceId, { items, discount, taxRate, notes, da
     date: nextDate,
     dueDate: nextDueDate,
     ...(amountsChanged ? totals : {}),
+    // How the corrected prices were typed; the stored ones are net either way.
+    ...(amountsChanged && pricesIncludeTax !== undefined ? { pricesIncludeTax: Boolean(pricesIncludeTax) } : {}),
     updatedAt: nowIso(),
     revisions: [
       ...(current.revisions || []),

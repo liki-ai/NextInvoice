@@ -1,0 +1,3 @@
+VAT your way: when you write an invoice, choose No VAT, 8% or 18% with one tap.
+
+Prices now include VAT from the start: type the final price and the app works out the subtotal and the VAT. Untick "Prices include VAT" to type prices without it.

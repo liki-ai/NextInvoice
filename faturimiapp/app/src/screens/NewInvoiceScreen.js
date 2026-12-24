@@ -22,6 +22,7 @@ import { AddClientSheet, ClientPickerSheet } from '../components/ClientSheets';
 import { freeInvoiceNumber, generateInvoiceNumber, formatDateForInvoice } from '../utils/invoiceNumber';
 import { buildInvoiceHtml, computeTotals } from '../pdf/invoiceTemplate';
 import { formatMoney, toNumber } from '../utils/money';
+import { grossFromNet, netItems } from '../utils/tax';
 import { generateId } from '../utils/id';
 import { extractInvoiceInfo } from '../api/extract';
 import { shareInvoicePdf } from '../pdf/generateInvoicePdf';
@@ -35,6 +36,8 @@ import {
 } from '../utils/client';
 import { invoiceLineFromCatalog, invoiceLinesFromExtract } from '../utils/catalog';
 import { pickImageFile, takePhotoFile } from '../utils/proof';
+
+const TAX_RATES = [0, 8, 18];
 
 function emptyItem() {
   return { id: generateId(), description: '', quantity: '1', unitPrice: '' };
@@ -60,7 +63,10 @@ function itemsFromInvoice(invoice) {
     id: it.id || generateId(),
     description: it.description || '',
     quantity: String(it.quantity ?? '1'),
-    unitPrice: String(it.unitPrice ?? ''),
+    unitPrice:
+      invoice.pricesIncludeTax && String(it.unitPrice ?? '') !== ''
+        ? String(grossFromNet(it.unitPrice, invoice.taxRate))
+        : String(it.unitPrice ?? ''),
   }));
 }
 
@@ -109,6 +115,8 @@ export default function NewInvoiceScreen({ navigation, route }) {
   const [discount, setDiscount] = useState(() => String(existing?.discount ?? '0'));
   // A new invoice starts from the VAT rate saved in the company profile.
   const [taxRate, setTaxRate] = useState(() => String(existing?.taxRate ?? companyProfile?.defaultTaxRate ?? 0));
+  // Prices are typed with VAT included unless the person says otherwise; a saved invoice keeps its own way.
+  const [pricesIncludeTax, setPricesIncludeTax] = useState(() => (existing ? Boolean(existing.pricesIncludeTax) : true));
   const [notes, setNotes] = useState(() => existing?.notes || '');
   const [showDiscount, setShowDiscount] = useState(() => Number(existing?.discount) > 0);
   const [showNotes, setShowNotes] = useState(() => Boolean(existing?.notes));
@@ -146,7 +154,11 @@ export default function NewInvoiceScreen({ navigation, route }) {
     setClient(invoiceClientFields(found));
   }, [route?.params?.clientId, clients]);
 
-  const { subtotal, total, taxAmount, taxRate: appliedTaxRate } = computeTotals(items, discount, taxRate);
+  const { subtotal, total, taxAmount, taxRate: appliedTaxRate } = computeTotals(
+    netItems(items, pricesIncludeTax, taxRate),
+    discount,
+    taxRate,
+  );
 
   const applyClient = (item) => {
     setClientId(item.id);
@@ -203,6 +215,8 @@ export default function NewInvoiceScreen({ navigation, route }) {
     setAiCollapsed(false);
     setItems([emptyItem()]);
     setDiscount('0');
+    setTaxRate(String(companyProfile?.defaultTaxRate ?? 0));
+    setPricesIncludeTax(true);
     setNotes('');
     setShowDiscount(false);
     setShowNotes(false);
@@ -216,7 +230,9 @@ export default function NewInvoiceScreen({ navigation, route }) {
       if (requireItems) Alert.alert(t('common.error'), t('newInvoice.validationClient'));
       return null;
     }
-    const validItems = items.filter((it) => it.description.trim() && toNumber(it.unitPrice) >= 0);
+    const validItems = netItems(items, pricesIncludeTax, taxRate).filter(
+      (it) => it.description.trim() && toNumber(it.unitPrice) >= 0,
+    );
     if (requireItems && validItems.length === 0) {
       Alert.alert(t('common.error'), t('newInvoice.validationItems'));
       return null;
@@ -232,6 +248,7 @@ export default function NewInvoiceScreen({ navigation, route }) {
       discount,
       taxRate: totals.taxRate,
       taxAmount: totals.taxAmount,
+      pricesIncludeTax,
       notes,
       subtotal: totals.subtotal,
       total: totals.total,
@@ -247,6 +264,7 @@ export default function NewInvoiceScreen({ navigation, route }) {
     items,
     discount,
     taxRate,
+    pricesIncludeTax,
     notes,
     canAutosaveDraft,
   };
@@ -264,7 +282,9 @@ export default function NewInvoiceScreen({ navigation, route }) {
         release = resolve;
       });
       try {
-        const validItems = (snap.items || []).filter((it) => it.description.trim() && toNumber(it.unitPrice) >= 0);
+        const validItems = netItems(snap.items, snap.pricesIncludeTax, snap.taxRate).filter(
+          (it) => it.description.trim() && toNumber(it.unitPrice) >= 0,
+        );
         const totals = computeTotals(validItems, snap.discount, snap.taxRate);
         const payload = {
           number: snap.invoiceNumber,
@@ -276,6 +296,7 @@ export default function NewInvoiceScreen({ navigation, route }) {
           discount: snap.discount,
           taxRate: totals.taxRate,
           taxAmount: totals.taxAmount,
+          pricesIncludeTax: snap.pricesIncludeTax,
           notes: snap.notes,
           subtotal: totals.subtotal,
           total: totals.total,
@@ -320,7 +341,7 @@ export default function NewInvoiceScreen({ navigation, route }) {
       void persistDraftRef.current({ silent: true });
     }, 700);
     return () => clearTimeout(timer);
-  }, [canAutosaveDraft, clientId, client, items, discount, taxRate, notes, invoiceNumber, date, dueDate]);
+  }, [canAutosaveDraft, clientId, client, items, discount, taxRate, pricesIncludeTax, notes, invoiceNumber, date, dueDate]);
 
   useEffect(() => {
     const unsub = navigation.addListener('beforeRemove', (e) => {
@@ -340,7 +361,7 @@ export default function NewInvoiceScreen({ navigation, route }) {
       date,
       dueDate,
       client,
-      items: items.filter((it) => it.description.trim()),
+      items: netItems(items, pricesIncludeTax, appliedTaxRate).filter((it) => it.description.trim()),
       discount,
       taxRate: appliedTaxRate,
       notes,
@@ -353,7 +374,7 @@ export default function NewInvoiceScreen({ navigation, route }) {
       invoice: draft,
       pdfLabels: t('pdf'),
     });
-  }, [previewVisible, invoiceNumber, date, client, items, discount, appliedTaxRate, notes, subtotal, total, companyProfile, t]);
+  }, [previewVisible, invoiceNumber, date, client, items, discount, appliedTaxRate, pricesIncludeTax, notes, subtotal, total, companyProfile, t]);
 
   const handleExtract = async (file) => {
     const photo = file?.uri ? file : null;
@@ -485,6 +506,7 @@ export default function NewInvoiceScreen({ navigation, route }) {
           items: payload.items,
           discount: payload.discount,
           taxRate: payload.taxRate,
+          pricesIncludeTax: payload.pricesIncludeTax,
           notes: payload.notes,
           reason: t('newInvoice.saveChanges'),
         });
@@ -744,7 +766,11 @@ export default function NewInvoiceScreen({ navigation, route }) {
                     containerStyle={{ flex: 1, marginRight: spacing.sm }}
                   />
                   <FormField
-                    label={t('newInvoice.itemUnitPrice')}
+                    label={
+                      pricesIncludeTax && appliedTaxRate > 0
+                        ? `${t('newInvoice.itemUnitPrice')} (${t('newInvoice.withTax')})`
+                        : t('newInvoice.itemUnitPrice')
+                    }
                     value={String(item.unitPrice)}
                     onChangeText={(v) => updateItem(item.id, 'unitPrice', v)}
                     keyboardType="numeric"
@@ -788,6 +814,39 @@ export default function NewInvoiceScreen({ navigation, route }) {
             />
           ) : null}
           <FormField label={t('newInvoice.taxRate')} value={String(taxRate)} onChangeText={setTaxRate} keyboardType="numeric" />
+          <View style={styles.taxRates}>
+            {TAX_RATES.map((rate) => {
+              const active = appliedTaxRate === rate;
+              return (
+                <Pressable
+                  key={rate}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  style={[styles.taxRate, active && styles.taxRateActive]}
+                  onPress={() => setTaxRate(String(rate))}
+                >
+                  <Text style={[styles.taxRateText, active && styles.taxRateTextActive]}>
+                    {rate === 0 ? t('newInvoice.taxNone') : `${rate}%`}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          {appliedTaxRate > 0 ? (
+            <Pressable
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: pricesIncludeTax }}
+              style={styles.taxIncluded}
+              onPress={() => setPricesIncludeTax((prev) => !prev)}
+            >
+              <Ionicons
+                name={pricesIncludeTax ? 'checkbox' : 'square-outline'}
+                size={22}
+                color={pricesIncludeTax ? colors.primary : colors.textMuted}
+              />
+              <Text style={styles.taxIncludedText}>{t('newInvoice.pricesIncludeTax')}</Text>
+            </Pressable>
+          ) : null}
           {showNotes ? (
             <FormField
               label={t('newInvoice.notes')}
@@ -998,6 +1057,21 @@ const styles = StyleSheet.create({
   optionLinkTextActive: {
     color: '#fff',
   },
+  taxRates: { flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.xs },
+  taxRate: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 10,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: '#fff',
+  },
+  taxRateActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  taxRateText: { color: colors.textMuted, fontWeight: '600', fontSize: 13 },
+  taxRateTextActive: { color: '#fff' },
+  taxIncluded: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: 10, marginBottom: spacing.xs },
+  taxIncludedText: { flex: 1, color: colors.text, fontWeight: '600', fontSize: 14 },
   totalsRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 4 },
   actions: {
     flexDirection: 'row',
